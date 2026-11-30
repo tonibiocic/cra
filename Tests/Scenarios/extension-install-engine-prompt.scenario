@@ -23,8 +23,10 @@ expect-log Cra cdp Runtime.evaluate .*dropped=0
 
 # Add Extension, once Chromium's half second is up: the extension is installed and on.
 cra://debug?dropFile=${FIXTURES}/Dropped.crx
-wait 1
-cra://debug?extensionInstall=dropped
+# Chromium's half second starts when the sheet shows, after it unpacks the .crx, not at the drop: ask until Add is on.
+pace 0.5
+repeat 10 cra://debug?extensionInstall=dropped
+pace 0.2
 expect-log extension install dropped: title=Add the “Cra Dropped CRX” extension to Cra\? message=This extension requires no special permissions\. add=on frame=.* onScreen=1
 cra://debug?answerDialog=Add Extension
 expect-log extension install Cra Dropped CRX answered true
