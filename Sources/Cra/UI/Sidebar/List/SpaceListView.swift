@@ -1051,6 +1051,19 @@ final class SpaceListView: NSView, NSDraggingSource {
         return nil
     }
 
+    /// `cra://debug?rowAx=<id>&label=<l>`: what accessibility reads on the row (#1084 #1085); with `action`, that custom
+    /// action run first, as an assistive app runs it.
+    static func debugRowAccessibility(_ itemID: UUID, action: String?, ui: SidebarUIState) -> String? {
+        for l in all.allObjects where l.ui === ui {
+            guard let row = l.views[.item(itemID)] else { continue }
+            if let action, let a = row.accessibilityCustomActions()?.first(where: { $0.name == action }) { _ = a.handler?() }
+            let actions = (row.accessibilityCustomActions() ?? []).map(\.name).joined(separator: ",")
+            return "role=\(row.accessibilityRole()?.rawValue ?? "-") selected=\(row.isAccessibilitySelected()) "
+                + "expanded=\(row.isAccessibilityExpanded()) actions=\(actions.isEmpty ? "-" : actions) label=\(row.accessibilityLabel() ?? "-")"
+        }
+        return nil
+    }
+
     static func debugRowPoint(_ itemID: UUID, ui: SidebarUIState) -> NSPoint? {
         for l in all.allObjects where l.ui === ui {
             guard let row = l.views[.item(itemID)], let w = row.window, w.isVisible, !row.isHiddenOrHasHiddenAncestor,
@@ -1462,6 +1475,7 @@ final class SpaceListView: NSView, NSDraggingSource {
             actions.tearOffTab(id, screenPoint)
         }
         ui.draggingID = nil
+        FavoritesGridView.sidebarDragEnded()
         // The drag switched spaces; picks don't outlive leaving their space.
         if store.focusedSpaceID(window: ui.windowID) != spaceID { ui.clearPicks() }
         if ui.listDrop != nil { ui.listDrop = nil }

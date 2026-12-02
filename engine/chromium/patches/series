@@ -96,4 +96,5 @@ cra-service-worker-bfcache-evict.patch
 blink-webxr-swap-chain-uaf.patch
 blink-xr-camera-update-uaf.patch
 blink-replaced-selection-resource-subtree.patch
+cra-dialog-dismissal-detached-contents.patch
 cra-extension-install-prompt.patch

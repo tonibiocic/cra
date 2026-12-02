@@ -2029,6 +2029,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 CraLog.note("library back arrow: \(pressed ? "pressed" : "no library")")
                 return
             }
+            // libraryGift=1: the Library rail's gift button, as its click sends it; cra.log says its glyph, tip and
+            // place beside the back arrow, and "share cra sheet:" whether the sheet opened on the window.
+            if dict["libraryGift"] != nil {
+                let readout = (main.shell.sidebarHost as? SidebarView)?.debugLibraryGift()
+                CraLog.note("library gift: \(readout.map { "pressed \($0)" } ?? "no library")")
+                return
+            }
             if let name = dict["libraryRail"] {
                 guard let page = LibraryPage(rawValue: name), let sidebar = main.shell.sidebarHost as? SidebarView else {
                     CraLog.note("library rail: none"); return
@@ -3905,6 +3912,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 CraLog.note("section tabs \(label): pinned=\(names(space.pinnedContainerID)) today=\(names(space.todayContainerID))")
                 return
             }
+            // rowAx=<id>&label=<l>[&action=Expand|Collapse]: "row ax <l>: role=… selected=… expanded=… actions=… label=…" (#1084 #1085).
+            if let r = dict["rowAx"], let id = UUID(uuidString: r) {
+                let label = dict["label"] ?? r
+                CraLog.note("row ax \(label): " + (SpaceListView.debugRowAccessibility(id, action: dict["action"], ui: main.sidebarUI) ?? "no row"))
+                return
+            }
             // rowPoint=<id>: "row point: <x> <y>", where scenario.sh's `click row <id> move` rests the real pointer (#743).
             // rowPoint=open: the focused space's open tab.
             if let r = dict["rowPoint"] {
@@ -4452,6 +4465,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             // favoritesDropTarget=<label>: what takes a tab dragged onto the focused space's empty "Add to Favorites" strip (#1095).
             if let label = dict["favoritesDropTarget"] {
                 CraLog.note("favorites drop target \(label): \(FavoritesGridView.debugDropTarget(space: main.focusedSpaceID))")
+                return
+            }
+            // favoritesNameDrag=<label>&row=<id>|end: a row dragged over the focused space's name, or its drag ending, and
+            // whether the closed "Drag to add Favorites" card shows for it (#1095).
+            if let label = dict["favoritesNameDrag"] {
+                CraLog.note("favorites name drag \(label): \(FavoritesGridView.debugNameDrag(space: main.focusedSpaceID, row: dict["row"] ?? ""))")
                 return
             }
             // favoritesIn=<label>: "favorites in <label>: <url>|<url> …", every space's favorites in the store, whichever
