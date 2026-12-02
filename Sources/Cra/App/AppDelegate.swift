@@ -4380,17 +4380,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             // extensionInstallAsk=<name>[&lines=<line>|<line>][&type=<kind>][&extras=<a>,<b>][&icon=<png>]: a made-up extension
             // install prompt, as the engine's dictionary, offered over the front window as the engine's is (#998); logs the
             // sheet at once, or that Chromium keeps the prompt, and later its answer. extensionInstall=<label>: the sheet now.
+            // &target=little asks the newest Little Window's page instead, through its delegate as the engine does, and logs
+            // which window has the sheet.
             if let name = dict["extensionInstallAsk"] {
                 typealias Key = ExtensionInstallAsk.Key
                 var bridge: [String: Any] = [Key.name: name, Key.type: dict["type"] ?? ExtensionInstallAsk.Kind.install.rawValue]
                 if let lines = dict["lines"] { bridge[Key.permissions] = lines.split(separator: "|").map { [Key.line: String($0)] } }
                 if let extras = dict["extras"] { bridge[Key.extras] = extras.split(separator: ",").map(String.init) }
+                let icon = dict["icon"].flatMap(NSImage.init(contentsOfFile:))
+                if dict["target"] == "little" {
+                    guard let little = littleWindows.last, let browser = little.browser, let window = little.window else {
+                        CraLog.note("extension install asked \(name) in a Little Window: no Little Window")
+                        return
+                    }
+                    _ = browser.delegate?.browser?(browser, asksExtensionInstall: bridge, icon: icon,
+                                                   acceptDelay: ExtensionInstallDialogText.acceptDelay) { _ in }
+                    CraLog.note("extension install asked \(name) in a Little Window: sheet over it=\(window.attachedSheet == nil ? 0 : 1) "
+                                + "over the main window=\(main.window?.attachedSheet == nil ? 0 : 1)")
+                    return
+                }
                 guard let window = main.window else {
                     CraLog.note("extension install asked \(name): left to Chromium")
                     return
                 }
-                _ = askExtensionInstall(bridge, icon: dict["icon"].flatMap(NSImage.init(contentsOfFile:)), over: window,
-                                        acceptDelay: ExtensionInstallDialogText.acceptDelay) { _ in }
+                _ = askExtensionInstall(bridge, icon: icon, over: window, acceptDelay: ExtensionInstallDialogText.acceptDelay) { _ in }
                 return
             }
             if let label = dict["extensionInstall"] {

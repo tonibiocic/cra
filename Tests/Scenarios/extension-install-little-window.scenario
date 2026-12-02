@@ -1,0 +1,35 @@
+# promise: #998
+# Chromium's extension install prompt for a Little Window's page gets Cra's sheet over that Little Window, as a browser
+# window's page gets it over the browser window: LittleWindowController answers the engine's
+# `browser:asksExtensionInstall:…` for its own page. A made-up prompt (cra://debug?extensionInstallAsk=…&target=little)
+# goes through the Little Window page's delegate, the way the engine hands over Chromium's own.
+budget rss=700 stalls50=20
+seed settings.json {"hasSeenImportPrompt": true, "toolbarDefaultMigrated": true, "defaultLinkDestination": {"littleWindow": {}}}
+pace 0.5
+
+cra://debug?externalURL=${PAGE}?n=little
+wait 2
+cra://debug?littleShown=open
+expect-log little shown open: windows=1
+
+# No permissions: Arc's line, over the Little Window and not over the browser window. Cancel answers no.
+cra://debug?extensionInstallAsk=Snake&target=little
+expect-log extension install asked Snake: title=Add the “Snake” extension to Cra\? message=This extension requires no special permissions\. add=off
+expect-log extension install asked Snake in a Little Window: sheet over it=1 over the main window=0
+wait 1
+cra://debug?extensionInstall=little-snake
+expect-log extension install little-snake: title=Add the “Snake” extension to Cra\? message=This extension requires no special permissions\. add=on
+cra://debug?answerDialog=Cancel
+expect-log extension install Snake answered false
+cra://debug?extensionInstall=little-after-cancel
+expect-log extension install little-after-cancel: none
+
+# Two permissions: the "It can:" box over the Little Window. Add Extension answers yes.
+cra://debug?extensionInstallAsk=Claude&lines=Read and change all your data on all websites|Display notifications&target=little
+expect-log extension install asked Claude: title=Add the “Claude” extension to Cra\? heading=It can: lines=2 add=off
+expect-log extension install asked Claude in a Little Window: sheet over it=1 over the main window=0
+wait 1
+cra://debug?answerDialog=Add Extension
+expect-log extension install Claude answered true
+cra://debug?extensionInstall=little-after-add
+expect-log extension install little-after-add: none

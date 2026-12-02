@@ -370,6 +370,8 @@ the same way as Chromium's own prompt from an engine with `cra-extension-install
 `&lines=<line>|<line>` are what it can do, `&type=<kind>` and `&extras=<a>,<b>` try a prompt that stays Chromium's,
 and `&icon=<png>` is the extension's icon. Both log `extension install asked <name>: <state>` (or `left to Chromium`),
 and `extension install <name> answered true|false` once `cra://debug?answerDialog=Add Extension` (or `Cancel`) answers.
+`&target=little` asks the newest Little Window's page instead, through its delegate as the engine does, and also logs
+`extension install asked <name> in a Little Window: sheet over it=<0|1> over the main window=<0|1>`.
 `cra://debug?extensionInstall=<label>` logs the sheet up now: its title, Arc's line or `heading=It can: lines=<n>`,
 `add=on|off` (off for the first half second), its frame and `onScreen=`, or `none`.
 `cra://debug?browserWindows=<label>` logs each browser window's kind (normal, blank, incognito),
