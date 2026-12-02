@@ -44,8 +44,9 @@ final class ExtensionInstallPrompts {
     }
 
     /// For `cra://debug?extensionInstall=`: the title, Arc's line or "It can:" and how many lines, whether Add Extension
-    /// takes a click yet, and where the sheet is; "none" without one.
-    func readout() -> String {
+    /// takes a click yet, and where the sheet is; "none" without one. `lines` adds the permission lines as the sheet
+    /// shows them, in Chromium's language.
+    func readout(lines: Bool = false) -> String {
         guard let (dialog, text) = shown, let window = dialog.window else { return "none" }
         var parts = ["title=\(text.title)"]
         if let message = text.message { parts.append("message=\(message)") }
@@ -54,6 +55,7 @@ final class ExtensionInstallPrompts {
         parts.append("add=\(add ? "on" : "off")")
         parts.append("frame=\(NSStringFromRect(window.frame))")
         parts.append("onScreen=\(NSScreen.screens.contains { $0.frame.contains(window.frame) } ? 1 : 0)")
+        if lines { parts.append("text=\(text.lines.map(\.line).joined(separator: " | "))") }
         return parts.joined(separator: " ")
     }
 }

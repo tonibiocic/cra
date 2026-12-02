@@ -4379,9 +4379,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             }
             // extensionInstallAsk=<name>[&lines=<line>|<line>][&type=<kind>][&extras=<a>,<b>][&icon=<png>]: a made-up extension
             // install prompt, as the engine's dictionary, offered over the front window as the engine's is (#998); logs the
-            // sheet at once, or that Chromium keeps the prompt, and later its answer. extensionInstall=<label>: the sheet now.
-            // &target=little asks the newest Little Window's page instead, through its delegate as the engine does, and logs
-            // which window has the sheet.
+            // sheet at once, or that Chromium keeps the prompt, and later its answer. extensionInstall=<label>[&lines=1]: the
+            // sheet now, with its permission lines. &target=little asks the newest Little Window's page instead, through its
+            // delegate as the engine does, and logs which window has the sheet.
             if let name = dict["extensionInstallAsk"] {
                 typealias Key = ExtensionInstallAsk.Key
                 var bridge: [String: Any] = [Key.name: name, Key.type: dict["type"] ?? ExtensionInstallAsk.Kind.install.rawValue]
@@ -4407,7 +4407,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 return
             }
             if let label = dict["extensionInstall"] {
-                CraLog.note("extension install \(label): \(extensionInstallPrompts.readout())")
+                CraLog.note("extension install \(label): \(extensionInstallPrompts.readout(lines: dict["lines"] == "1"))")
                 return
             }
             // answerDialog=<button>: presses that button of the open dialog sheet and logs its title and

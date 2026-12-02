@@ -373,7 +373,8 @@ and `extension install <name> answered true|false` once `cra://debug?answerDialo
 `&target=little` asks the newest Little Window's page instead, through its delegate as the engine does, and also logs
 `extension install asked <name> in a Little Window: sheet over it=<0|1> over the main window=<0|1>`.
 `cra://debug?extensionInstall=<label>` logs the sheet up now: its title, Arc's line or `heading=It can: lines=<n>`,
-`add=on|off` (off for the first half second), its frame and `onScreen=`, or `none`.
+`add=on|off` (off for the first half second), its frame and `onScreen=`, or `none`; `&lines=1` adds
+`text=<line> | <line>`, the permission lines as the sheet shows them, in the language Chromium wrote them in.
 `cra://debug?browserWindows=<label>` logs each browser window's kind (normal, blank, incognito),
 space, tabs, open tab and frame; cra.log gets the kinds and counts only.
 
