@@ -1,5 +1,7 @@
 # A late answer of the WebKit bridge never reaches a document that replaced the one that asked (CRA_WEBKIT_BRIDGE,
-# WebKitBridge): every delivery names its document, and the bootstrap of another document drops it. On
+# WebKitBridge): every delivery and every worker's script names its document. The app drops one for a document that
+# left (its pagehide, or the main frame's commit), and in the frame a check drops one for a document the frame no
+# longer holds; both log the line below. On
 # page.html?n=wb-old, a subframe on 127.0.0.1 asks the fixture's worker for "late", which answers 3 s later with
 # tabs.sendMessage to the asking document, and the page moves that subframe to localhost before then. The main frame
 # asks too and keeps its document, so its answer arrives. ${WEBKIT} is the fixture server as localhost, which this run

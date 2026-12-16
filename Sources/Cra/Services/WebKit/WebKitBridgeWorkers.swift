@@ -9,11 +9,14 @@ import CraCEF
 ///
 /// A worker that stops while a session is attached keeps its target, and Chromium sends no Target event for it: no
 /// targetDestroyed, no detachedFromTarget, and no targetCreated when it starts again. A call on the old session then
-/// hangs or fails with "Cannot find context". So every call has a deadline (ExtensionProtocolReply, 5 s), and a missed
-/// deadline or a lost context marks the worker lost. The bridge then detaches the old session, looks the worker up
-/// with Target.getTargets, starts it from a Chromium page of the Default profile when none is listed, and attaches a
-/// new session with the binding and the shim again (measured on headless Chrome 159, both when the worker started
-/// again by itself and when it was started). The Target events still count when they come.
+/// hangs or fails with "Cannot find context". So every call has a deadline for its round trip on the pipe
+/// (ExtensionProtocolReply, WebKitBridgeWorker.callDeadline), never for the extension's late reply. A lost context marks
+/// the worker lost at once. A missed deadline starts a lookup: Target.getTargets, and the shim's version asked on the old
+/// session (WebKitBridgeWorker.verdict). Only a worker that is gone or replaced is lost; a slow one keeps its waiting
+/// replies. For a lost worker the bridge detaches the old session, looks the worker up again, starts it from a Chromium
+/// page of the Default profile when none is listed, and attaches a new session with the binding and the shim (measured
+/// on headless Chrome 159, both when the worker started again by itself and when it was started), at most
+/// WebKitBridgeWorker.AttachLimit.limit times a minute. The Target events still count when they come.
 @MainActor
 final class WebKitBridgeWorkers {
     static let shared = WebKitBridgeWorkers()
@@ -35,6 +38,11 @@ final class WebKitBridgeWorkers {
         /// The objectId of `globalThis.__craShim` in the worker.
         var shim: String?
         var waiters: [CheckedContinuation<Void, Error>] = []
+        /// A lookup after a missed deadline is under way.
+        var checking = false
+        var attaches = WebKitBridgeWorker.AttachLimit()
+        /// An attach waits for the limit.
+        var retrying = false
     }
 
     struct PipeError: Error, CustomStringConvertible {
@@ -61,8 +69,9 @@ final class WebKitBridgeWorkers {
     /// Popup targets with a session, or one on the way.
     private var popupTargets: Set<String> = []
 
-    /// Each binding call from a worker, or from a popup (`popup`): the extension id and the payload, one JSON text.
-    var onBinding: ((_ id: String, _ payload: String, _ popup: Popup?) -> Void)?
+    /// Each binding call from a worker, or from a popup (`popup`): the extension id, the payload, one JSON text, and the
+    /// session it came on.
+    var onBinding: ((_ id: String, _ payload: String, _ session: String, _ popup: Popup?) -> Void)?
     /// A page of a bridged extension (a page or other target) that showed or changed its address: the bridge decides
     /// whether it is the popup it waits for.
     var onExtensionPage: ((_ id: String, _ targetId: String, _ url: String) -> Void)?
@@ -70,7 +79,7 @@ final class WebKitBridgeWorkers {
     var onPopupGone: ((Popup) -> Void)?
     /// A worker has the shim, after its first attach or after it was lost.
     var onAttached: ((_ id: String) -> Void)?
-    /// A worker that was attached is gone: its shim, its ports and its pending replies with it.
+    /// A worker that was attached is gone or replaced: its shim, its ports and its pending replies with it.
     var onLost: ((_ id: String) -> Void)?
     /// An attach ended with no worker attached.
     var onNotAttached: ((_ id: String) -> Void)?
@@ -79,14 +88,29 @@ final class WebKitBridgeWorkers {
 
     func state(of id: String) -> State { workers[id]?.state ?? .waiting("not asked") }
 
-    /// Finds the extension's worker and puts the shim into it; does nothing while it attaches or is attached.
+    /// Finds the extension's worker and puts the shim into it; does nothing while it attaches or is attached, or while an
+    /// attach waits for the limit. A worker that keeps dying is attached again at most WebKitBridgeWorker.AttachLimit.limit
+    /// times a minute; the attach after that waits, and the log says how long.
     func attach(id: String) {
         // Its init sets the pipe's one event handler, which hands the bridge its events (ExtensionActions.handleEvent).
         _ = ExtensionActions.shared
         let now = state(of: id)
-        guard now != .attaching, now != .attached else { return }
+        guard now != .attaching, now != .attached, workers[id]?.retrying != true else { return }
         guard CraCEFRuntime.hasBrowserDevTools() else { return settle(id, .failed("no DevTools pipe")) }
-        workers[id, default: Worker()].state = .attaching
+        let wait = workers[id, default: Worker()].attaches.delay(now: Date().timeIntervalSince1970)
+        guard wait <= 0 else {
+            let seconds = Int(wait.rounded(.up))
+            workers[id]?.retrying = true
+            CraLog.note("webkit bridge: Default \(id) attached \(WebKitBridgeWorker.AttachLimit.limit) times in a minute; the next attach waits \(seconds) s")
+            settle(id, .waiting("the next attach in \(seconds) s"))
+            Task {
+                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                self.workers[id]?.retrying = false
+                self.attach(id: id)
+            }
+            return
+        }
+        workers[id]?.state = .attaching
         Task { await self.run(id) }
     }
 
@@ -187,35 +211,62 @@ final class WebKitBridgeWorkers {
     private static let readyCheck = "typeof chrome === 'undefined' ? 'no chrome' : (chrome.runtime && chrome.runtime.onMessage "
         + "&& chrome.runtime.onMessage.hasListeners() ? 'ready' : 'no listener')"
 
-    /// Until `chrome.runtime.onMessage.hasListeners()`, for at most 5 s: the worker's own listeners go in first.
+    /// Until `chrome.runtime.onMessage.hasListeners()`, for at most 5 s in all: the worker's own listeners go in first.
     private func waitForListeners(session: String) async {
-        for _ in 0..<50 {
+        let until = Date().addingTimeInterval(WebKitBridgeWorker.callDeadline)
+        while Date() < until {
+            let left = until.timeIntervalSinceNow
             let r = try? await send("Runtime.evaluate", .object(["expression": .string(Self.readyCheck), "returnByValue": .bool(true)]),
-                                    session: session, timeout: 3)
+                                    session: session, timeout: min(max(left, 0.1), 1))
             if r?["result"]?["value"]?.string == "ready" { return }
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
     }
 
     /// Calls a function on the worker's `__craShim`, with each argument as a value, never as script text. Waits for an
-    /// attach that is under way. A missed deadline or a lost context marks the worker lost, and the call fails.
-    func call(_ id: String, _ function: String, _ args: [WebKitBridgeValue] = []) async throws -> WebKitBridgeValue? {
+    /// attach that is under way. `sent` gets the session just before the call goes out. A lost context marks the worker
+    /// lost; a missed deadline starts the lookup (suspect). Either way the call fails.
+    func call(_ id: String, _ function: String, _ args: [WebKitBridgeValue] = [], sent: ((String) -> Void)? = nil) async throws -> WebKitBridgeValue? {
         try await whenAttached(id)
         guard let w = workers[id], let session = w.session, let shim = w.shim else { throw PipeError("not attached") }
         let params = WebKitBridgeValue.object([
             "objectId": .string(shim), "functionDeclaration": .string(function),
             "arguments": .array(args.map { .object(["value": $0]) }), "awaitPromise": .bool(true), "returnByValue": .bool(true),
         ])
+        sent?(session)
         do {
             let r = try await send("Runtime.callFunctionOn", params, session: session)
             if r["exceptionDetails"] != nil { throw PipeError("the shim threw") }
             return r["result"]?["value"]
         } catch let e as ExtensionProtocolTimeout {
-            lost(id, session: session, why: "no answer in 5 s")
+            suspect(id, session: session)
             throw e
         } catch let e as PipeError where e.lostContext {
             lost(id, session: session, why: "its context is gone")
             throw e
+        }
+    }
+
+    /// A call missed its deadline: the worker may only be slow. The lookup asks Chromium whether the worker's target is
+    /// still listed, and the old session whether the shim still answers, each with the call's deadline. Only a worker
+    /// that is gone or replaced is lost (WebKitBridgeWorker.verdict).
+    private func suspect(_ id: String, session: String) {
+        guard workers[id]?.session == session, workers[id]?.state == .attached, workers[id]?.checking != true else { return }
+        workers[id]?.checking = true
+        let targetId = workers[id]?.targetId
+        Task {
+            let targets = try? await lookup(id)
+            let check = try? await send("Runtime.evaluate", .object(["expression": .string("globalThis.__craShim && globalThis.__craShim.version"),
+                                                                     "returnByValue": .bool(true)]),
+                                        session: session, timeout: WebKitBridgeWorker.callDeadline)
+            guard workers[id]?.session == session else { return }
+            workers[id]?.checking = false
+            let listed = targets.map { list in targetId.map(list.contains) ?? false } ?? true
+            switch WebKitBridgeWorker.verdict(listed: listed, shimAnswers: check?["result"]?["value"]?.int != nil) {
+            case .alive: CraLog.note("webkit bridge: Default \(id) a call got no answer in 5 s, but the worker answers; its replies still wait")
+            case .gone: lost(id, session: session, why: "a call got no answer in 5 s, and Chromium lists no such worker")
+            case .replaced: lost(id, session: session, why: "a call got no answer in 5 s, and its shim does not answer")
+            }
         }
     }
 
@@ -234,6 +285,7 @@ final class WebKitBridgeWorkers {
         CraLog.note("webkit bridge: Default \(id) worker lost (\(why)), attaching again")
         forget(session)
         workers[id]?.state = .waiting("worker lost")
+        workers[id]?.checking = false
         onLost?(id)
         attach(id: id)
     }
@@ -328,7 +380,7 @@ final class WebKitBridgeWorkers {
             guard let id = popup?.id ?? idBySession[sessionID] else { return false }
             if method == "Runtime.bindingCalled", let p = WebKitBridgeValue.parse(params), p["name"]?.string == Self.binding,
                let payload = p["payload"]?.string {
-                onBinding?(id, payload, popup)
+                onBinding?(id, payload, sessionID, popup)
             }
             return true
         }
@@ -372,7 +424,7 @@ final class WebKitBridgeWorkers {
     // MARK: Protocol calls
 
     private func send(_ method: String, _ params: WebKitBridgeValue = .object([:]), session: String? = nil,
-                      timeout: TimeInterval = 5) async throws -> WebKitBridgeValue {
+                      timeout: TimeInterval = WebKitBridgeWorker.callDeadline) async throws -> WebKitBridgeValue {
         try await withCheckedThrowingContinuation { cont in
             let reply = ExtensionProtocolReply<WebKitBridgeValue>(method: method, timeout: timeout, onLateReply: { result in
                 // An attach that answers after its caller gave up still leaves a session open.

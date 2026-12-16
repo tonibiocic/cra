@@ -265,9 +265,9 @@ struct WebKitBridgeScriptTests {
         let query = try #require(posted(0))
         #expect(query.kind == .call && query.api == "tabs.query" && query.tabId == nil)
         let args = WebKitBridgeValue.parse(query.body)?.array ?? []
-        let answer = tabs.answer(api: "tabs.query", tabId: nil, args: args, chromium: WebKitBridgeValue.parse(query.chromium), under: a)
+        let answer = tabs.answer(extensionId: id, api: "tabs.query", tabId: nil, args: args, chromium: WebKitBridgeValue.parse(query.chromium), under: a)
         guard case .value(let list) = answer else { Issue.record("no answer: \(answer)"); return }
-        #expect(tabs.answer(api: "tabs.query", tabId: nil, args: args, chromium: WebKitBridgeValue.parse(query.chromium))
+        #expect(tabs.answer(extensionId: id, api: "tabs.query", tabId: nil, args: args, chromium: WebKitBridgeValue.parse(query.chromium))
             == .value(.array([tabs.tab(b)!])), "the worker's answer: the page in front")
         _ = c.objectForKeyedSubscript("__craShim").invokeMethod("resolve", withArguments: [try #require(query.id), list.text])
         #expect(c.evaluateScript("got.map(function (t) { return t.id; }).join()").toString() == "\(a)")
