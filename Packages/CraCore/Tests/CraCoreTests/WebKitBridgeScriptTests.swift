@@ -15,6 +15,7 @@ struct WebKitBridgeScriptTests {
         context.evaluateScript("""
         var posted = [], listeners = {};
         var addEventListener = function (name, f) { listeners[name] = f; };
+        var removeEventListener = function (name, f) { if (listeners[name] === f) delete listeners[name]; };
         var webkit = { messageHandlers: { craBridge: { postMessage: function (t) {
           posted.push(JSON.parse(t));
           var e = JSON.parse(t);
@@ -89,8 +90,36 @@ struct WebKitBridgeScriptTests {
         c.evaluateScript("chrome.storage.local.get(['a']); var port = chrome.runtime.connect({ name: 'p' }); port.postMessage({ x: 1 });")
         let kinds = c.evaluateScript("posted.slice(1).map(function (e) { return e.kind + (e.area ? ':' + e.area + '.' + e.op + ' ' + e.body : '') + (e.name ? ' ' + e.name : ''); }).join(' | ')").toString()
         #expect(kinds == #"storage:local.get [["a"]] | connect p | port-post"#)
-        c.evaluateScript("listeners.pagehide();")
+        c.evaluateScript("listeners.pagehide({ isTrusted: true });")
         #expect(c.evaluateScript("posted.slice(-2).map(function (e) { return e.kind + ' ' + (e.event || ''); }).join(' | ')").toString() == "port-close  | event pagehide")
+    }
+
+    /// The bootstrap's listeners take the browser's own events only: an event that the page dispatches at the window,
+    /// which this world's listeners also see, posts nothing, and a synthetic DOMContentLoaded does not use up the real one.
+    @Test func theBootstrapIgnoresThePagesOwnEvents() {
+        let c = pageWorld()
+        c.evaluateScript("var port = chrome.runtime.connect({ name: 'p' });")
+        let before = c.evaluateScript("posted.length").toInt32()
+        c.evaluateScript("""
+        listeners.securitypolicyviolation({ isTrusted: false, effectiveDirective: 'style-src' });
+        listeners.pagehide({ isTrusted: false });
+        listeners.DOMContentLoaded({ isTrusted: false });
+        """)
+        #expect(c.evaluateScript("posted.length").toInt32() == before, "a synthetic event posts nothing")
+        c.evaluateScript("port.postMessage(1);")
+        #expect(c.evaluateScript("posted[posted.length - 1].kind").toString() == "port-post", "the port stays open")
+        c.evaluateScript("""
+        listeners.securitypolicyviolation({ isTrusted: true, effectiveDirective: 'style-src' });
+        listeners.DOMContentLoaded({ isTrusted: true });
+        """)
+        #expect(c.evaluateScript("posted.slice(-2).map(function (e) { return e.event + ' ' + (e.name || ''); }).join(' | ')").toString()
+            == "csp style-src | dom-loaded ")
+        #expect(c.evaluateScript("typeof listeners.DOMContentLoaded").toString() == "undefined", "the real one is taken once")
+        let count = c.evaluateScript("posted.length").toInt32()
+        c.evaluateScript("listeners.pageshow({ isTrusted: false, persisted: true }); listeners.pageshow({ isTrusted: true, persisted: false });")
+        #expect(c.evaluateScript("posted.length").toInt32() == count, "a first load's pageshow, or the page's own, posts nothing")
+        c.evaluateScript("listeners.pageshow({ isTrusted: true, persisted: true });")
+        #expect(c.evaluateScript("posted[posted.length - 1].event").toString() == "pageshow", "back from the back-forward cache")
     }
 
     // MARK: - The shim

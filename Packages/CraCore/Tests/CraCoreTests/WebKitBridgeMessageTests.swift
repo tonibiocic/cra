@@ -71,6 +71,20 @@ struct WebKitBridgeMessageTests {
         let line = WebKitBridgeMessage.logLine(e.kind, bytes: e.bytes, extensionId: "abc", tabId: 2147483646, host: "localhost", ms: 4)
         #expect(line == "webkit bridge: send 31 B abc tab 2147483646 localhost 4 ms")
         #expect(!line.contains("bridge-secret-7f3a"))
+        #expect(WebKitBridgeMessage.logLine("deliver tabs.sendMessage", bytes: 12, extensionId: "abc", tabId: 2147483646, host: "localhost", ms: 7)
+            == "webkit bridge: deliver tabs.sendMessage 12 B abc tab 2147483646 localhost 7 ms", "a worker's delivery, for the trace")
+    }
+
+    /// The log names the first 20 CSP violations of a document, then says once that it stops, then names none: a page
+    /// cannot fill the log. A directive's name keeps letters and hyphens only.
+    @Test func cspViolationsHaveALimitInTheLog() {
+        let line = { (n: Int, d: String?) in WebKitBridgeMessage.cspLine(directive: d, count: n, host: "localhost", extensionId: "abc") }
+        #expect(line(1, "style-src-elem") == "webkit bridge: csp violation style-src-elem on localhost for abc")
+        #expect(line(2, "script-src 'self' https://x?q=1") == "webkit bridge: csp violation script-srcselfhttpsxq on localhost for abc")
+        #expect(line(3, nil) == "webkit bridge: csp violation ? on localhost for abc")
+        #expect(line(20, "img-src") != nil)
+        #expect(line(21, "img-src") == "webkit bridge: csp violations on localhost for abc: more than 20 in one document, the rest not logged")
+        #expect(line(22, "img-src") == nil && line(500, "img-src") == nil)
     }
 
     /// The JSON values of the app's answers keep whole numbers whole, so a tab id is a number the worker can compare.

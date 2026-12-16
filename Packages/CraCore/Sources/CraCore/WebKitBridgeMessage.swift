@@ -28,8 +28,9 @@ public enum WebKitBridgeMessage {
     /// A reply's `none` when the target document is not the one the delivery names.
     public static let dropped = "dropped"
 
-    /// The page's own events, which its bootstrap posts as `event`.
-    public static let pageEvents: Set<String> = ["hello", "dom-loaded", "csp", "pagehide"]
+    /// The page's own events, which its bootstrap posts as `event`. `pageshow`: a document came back from the back-forward
+    /// cache, after its `pagehide` or a commit made it a document that left.
+    public static let pageEvents: Set<String> = ["hello", "dom-loaded", "csp", "pagehide", "pageshow"]
     /// The worker's one event, which the shim posts as `event`.
     public static let workerEvents: Set<String> = ["storage.onChanged"]
 
@@ -164,10 +165,28 @@ public enum WebKitBridgeMessage {
     /// A log line for one crossing: the kind, the bytes, the extension, the fake tab, the host and the milliseconds.
     /// Never a body, a storage value, a URL query or page text.
     public static func logLine(_ kind: Kind, bytes: Int, extensionId: String, tabId: Int?, host: String?, ms: Int) -> String {
-        var line = "webkit bridge: \(kind.rawValue) \(bytes) B \(extensionId)"
+        logLine(kind.rawValue, bytes: bytes, extensionId: extensionId, tabId: tabId, host: host, ms: ms)
+    }
+
+    /// The same for a worker's delivery to a page, named by its call: "deliver tabs.sendMessage", "deliver
+    /// scripting.executeScript".
+    public static func logLine(_ what: String, bytes: Int, extensionId: String, tabId: Int?, host: String?, ms: Int) -> String {
+        var line = "webkit bridge: \(what) \(bytes) B \(extensionId)"
         if let tabId { line += " tab \(tabId)" }
         if let host, !host.isEmpty { line += " \(host)" }
         return line + " \(ms) ms"
+    }
+
+    /// How many CSP violations of one document the log names one by one.
+    public static let cspLines = 20
+
+    /// The log line for the `count`th CSP violation of one document: the directive's name, letters and hyphens only. The
+    /// first `cspLines` get a line each, the next one a line that says the rest go unlogged, and the others none.
+    public static func cspLine(directive: String?, count: Int, host: String, extensionId: String) -> String? {
+        if count == cspLines + 1 { return "webkit bridge: csp violations on \(host) for \(extensionId): more than \(cspLines) in one document, the rest not logged" }
+        guard count <= cspLines else { return nil }
+        let name = String((directive ?? "").filter { $0.isLetter || $0 == "-" }.prefix(40))
+        return "webkit bridge: csp violation \(name.isEmpty ? "?" : name) on \(host) for \(extensionId)"
     }
 
     /// The log line when a page's message got no reply in time.

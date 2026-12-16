@@ -141,4 +141,33 @@ struct WebKitBridgeScriptsTests {
         #expect(elsewhere.exception?.toString().contains("Cra: f.js is not for this page") == true)
         #expect(elsewhere.evaluateScript("typeof ran").toString() == "undefined")
     }
+
+    /// A file that executeScript or insertCSS names stays in the extension's folder: "..", an absolute path, a
+    /// percent-encoded "..", and a symbolic link out all fail as a missing file does, with Chrome's error; a nested file
+    /// of the extension loads, also with a leading "/".
+    @Test func anInjectedFileStaysInTheExtensionsFolder() throws {
+        let fm = FileManager.default
+        let top = fm.temporaryDirectory.appendingPathComponent("cra-bridge-files-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: top) }
+        let folder = top.appendingPathComponent("ext")
+        let outside = top.appendingPathComponent("outside")
+        try fm.createDirectory(at: folder.appendingPathComponent("inline"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: outside, withIntermediateDirectories: true)
+        try "secret".write(to: outside.appendingPathComponent("id_ed25519"), atomically: true, encoding: .utf8)
+        try "a {}".write(to: folder.appendingPathComponent("inline/x.css"), atomically: true, encoding: .utf8)
+        try fm.createSymbolicLink(at: folder.appendingPathComponent("link"), withDestinationURL: outside)
+
+        let nested = try #require(WebKitBridgeScripts.file("inline/x.css", in: folder))
+        #expect(try String(contentsOf: nested, encoding: .utf8) == "a {}")
+        #expect(WebKitBridgeScripts.file("/inline/x.css", in: folder) == nested, "a leading / is the extension's folder")
+        #expect(WebKitBridgeScripts.file("../outside/id_ed25519", in: folder) == nil)
+        #expect(WebKitBridgeScripts.file("inline/../../outside/id_ed25519", in: folder) == nil)
+        #expect(WebKitBridgeScripts.file(outside.appendingPathComponent("id_ed25519").path, in: folder) == nil,
+                "an absolute path is a path in the extension's folder")
+        #expect(WebKitBridgeScripts.file("%2e%2e/outside/id_ed25519", in: folder) == nil)
+        #expect(WebKitBridgeScripts.file("link/id_ed25519", in: folder) == nil, "a symbolic link out of the folder")
+        #expect(WebKitBridgeScripts.file("inline", in: folder) == nil, "a folder")
+        #expect(WebKitBridgeScripts.file("", in: folder) == nil)
+        #expect(WebKitBridgeScripts.couldNotLoad("../x.js") == "Could not load file: '../x.js'.")
+    }
 }

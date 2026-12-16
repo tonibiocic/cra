@@ -233,13 +233,25 @@ public enum WebKitBridgeScript {
       g.__craBridgePage = { documentId };
 
       post({ kind: 'event', event: 'hello' });
-      g.addEventListener('DOMContentLoaded', () => { post({ kind: 'event', event: 'dom-loaded' }); }, { once: true });
+      // Only the browser's own events count. This world's listeners also see an event that the page dispatches at the
+      // window, so without the check a page could fill the log or close the extension's ports.
+      const loaded = (e) => {
+        if (!e.isTrusted) return;
+        g.removeEventListener('DOMContentLoaded', loaded);
+        post({ kind: 'event', event: 'dom-loaded' });
+      };
+      g.addEventListener('DOMContentLoaded', loaded);
       g.addEventListener('securitypolicyviolation', (e) => {
+        if (!e.isTrusted) return;
         post({ kind: 'event', event: 'csp', name: String(e.effectiveDirective || e.violatedDirective || '') });
       });
-      g.addEventListener('pagehide', () => {
+      g.addEventListener('pagehide', (e) => {
+        if (!e.isTrusted) return;
         for (const id of [...ports.keys()]) { ports.delete(id); post({ kind: 'port-close', port: id }); }
         post({ kind: 'event', event: 'pagehide' });
+      });
+      g.addEventListener('pageshow', (e) => {
+        if (e.isTrusted && e.persisted) post({ kind: 'event', event: 'pageshow' });
       });
     }
     """#

@@ -126,6 +126,28 @@ public enum WebKitBridgeScripts {
         return check + body + "\n//# sourceURL=chrome-extension://\(extensionId)/\(plan.file)\n"
     }
 
+    // MARK: - The extension's own files
+
+    /// Chrome's error for a file that an injection names and the extension does not hold.
+    public static func couldNotLoad(_ path: String) -> String { "Could not load file: '\(path)'." }
+
+    /// The file that `scripting.executeScript`, `insertCSS` or `removeCSS` names, by Chrome's rule: a path in the
+    /// extension's folder, where a leading "/" is that folder. Nil for a missing file or a folder, and for a path that
+    /// leaves the extension's folder through ".." or through a symbolic link; the caller answers `couldNotLoad`. The path
+    /// is a file path, not a URL, as in Chrome: "%2e%2e" is a name, not "..".
+    public static func file(_ path: String, in folder: URL) -> URL? {
+        let parts = path.split(separator: "/").map(String.init)
+        guard !parts.isEmpty, !parts.contains("..") else { return nil }
+        let root = folder.standardizedFileURL.resolvingSymlinksInPath()
+        let candidate = parts.reduce(root) { $0.appendingPathComponent($1) }
+        var isFolder: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isFolder), !isFolder.boolValue else { return nil }
+        // Symbolic links resolve only for a file that exists, so the check comes after the one above.
+        let resolved = candidate.standardizedFileURL.resolvingSymlinksInPath()
+        let base = root.path.hasSuffix("/") ? root.path : root.path + "/"
+        return resolved.path.hasPrefix(base) ? resolved : nil
+    }
+
     // MARK: - Chrome's match rules
 
     /// A group's patterns as regular expressions over `normalized(_:)`, which mean the same in Swift and in JavaScript.
