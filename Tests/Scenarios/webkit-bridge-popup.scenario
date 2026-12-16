@@ -1,0 +1,31 @@
+# The toolbar popup of a bridged extension acts on the WebKit page under it (CRA_WEBKIT_BRIDGE, WebKitBridge, a spike).
+# On a WebKit page an extension's popup opens in a window of Cra's own, as a Chromium page whose tabs.query sees only
+# Chromium's tabs. The bridge attaches to that page, puts the shim in before the page's own code (one reload), and
+# answers its calls for the page it opened over (WebKitBridgeTabs.answer, `under`). The fixture's popup asks for the
+# active tab of its window and sends that tab a message; the content script there reports
+# page.html?n=bridge-popup-active-<the page's label>. Two WebKit tabs, A and B, with A selected. ${WEBKIT} is the
+# fixture server as localhost, which this run opens in WebKit; cfdcdhemkbdfjenokhedcbijbbcjbheg is the fixture's ID
+# (its key).
+budget rss=900 stalls50=40
+pace 0.5
+env CRA_WEBKIT_BRIDGE=all
+extension ${FIXTURES}/WebKitBridgeExtension
+seed settings.json {"hasSeenImportPrompt": true, "toolbarDefaultMigrated": true, "showToolbar": false}
+
+cra://debug?webKitBridge=1
+expect-log webkit bridge: Default [a-p]{32} attached
+cra://open?url=${WEBKIT}/page.html?n=wb-tab%26label=A
+expect-log GET /page\.html\?n=wb-tab&label=A
+cra://open?url=${WEBKIT}/page.html?n=wb-tab%26label=B
+expect-log GET /page\.html\?n=wb-tab&label=B
+cra://debug?selectTab=label=A
+wait 1
+cra://debug?extensionAction=cfdcdhemkbdfjenokhedcbijbbcjbheg
+expect-log extension popup page in its own window
+expect-log webkit bridge: Default cfdcdhemkbdfjenokhedcbijbbcjbheg popup attached over tab 2147483[0-9]{3}
+expect-log GET /page\.html\?n=bridge-popup-active-A
+wait 1
+reject-log n=bridge-popup-active-B
+reject-log n=bridge-popup-active-none
+reject-log webkit bridge: .*popup failed
+reject-log webkit bridge: .*unsupported
