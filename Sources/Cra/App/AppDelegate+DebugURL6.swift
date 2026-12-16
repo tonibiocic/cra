@@ -313,6 +313,8 @@ extension AppDelegate {
             if let app = InstalledApps.shared.apps.first(where: { $0.app.name == name }) { InstalledApps.shared.remove(app) } else { CraLog.note("installed apps: no \(name)") }
             return true
         }
+        // webKitBridge=1: the WebKit bridge's switch and each bridged extension's worker (CRA_WEBKIT_BRIDGE, a spike).
+        if dict["webKitBridge"] != nil { CraLog.note(WebKitBridge.shared.debugLine()); return true }
         if let method = dict["browserCdp"] {
             guard CraCEFRuntime.hasBrowserDevTools() else { CraLog.note("Cra browser cdp \(method) → no pipe"); return true }
             CraCEFRuntime.sendBrowserDevToolsMethod(method, params: dict["params"] ?? "{}") { result, error in

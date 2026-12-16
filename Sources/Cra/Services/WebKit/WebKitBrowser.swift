@@ -166,6 +166,7 @@ final class WebKitBrowser: CraBrowser, WKNavigationDelegate, WKUIDelegate, WKDow
         content.add(proxy, contentWorld: Self.world, name: "cra")
         messages = proxy
         configuration.userContentController = content
+        WebKitBridge.shared.prepare(self, content: content)
         configuration.preferences.isElementFullscreenEnabled = true
         // Off for apps other than Safari: video.requestPictureInPicture() answered NotSupportedError,
         // so the sidebar player's button and auto Picture in Picture did nothing.
@@ -202,6 +203,7 @@ final class WebKitBrowser: CraBrowser, WKNavigationDelegate, WKUIDelegate, WKDow
         if let resumeScript {
             content.addUserScript(WKUserScript(source: resumeScript, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: Self.world))
         }
+        WebKitBridge.shared.addUserScripts(to: content, page: self)
     }
 
     /// The filter lists' scriptlets changed: the page's next document runs the new ones, as a Chromium page's does.
@@ -476,11 +478,13 @@ final class WebKitBrowser: CraBrowser, WKNavigationDelegate, WKUIDelegate, WKDow
         starts += 1
         failedURL = nil
         setCommitted(false)
+        WebKitBridge.shared.navigation(self, phase: .started)
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         appRedirects.pageLoaded()
         setCommitted(true)
+        WebKitBridge.shared.navigation(self, phase: .committed)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -489,6 +493,7 @@ final class WebKitBrowser: CraBrowser, WKNavigationDelegate, WKUIDelegate, WKDow
         delegate?.browser(self, didFinishLoadingURL: url, title: webView.title ?? "", statusCode: lastStatus)
         probeBackgroundColor()
         loadFavicon()
+        WebKitBridge.shared.navigation(self, phase: .finished)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -1300,6 +1305,7 @@ final class WebKitBrowser: CraBrowser, WKNavigationDelegate, WKUIDelegate, WKDow
                 web.owner = nil
                 takeDown(web)
             }
+            WebKitBridge.shared.closed(self)
             webView = nil
             // Like CEF, -browserDidClose: comes once the page is gone, a turn later.
             DispatchQueue.main.async { [self] in delegate?.browserDidClose(self) }
@@ -1464,6 +1470,7 @@ final class CraWebView: WKWebView {
     override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
         if ok, let owner { owner.delegate?.browserDidReceiveFocus(owner) }
+        if ok, let owner { WebKitBridge.shared.focused(owner) }
         return ok
     }
 

@@ -232,6 +232,8 @@ final class ExtensionActions {
     }
 
     private func handleEvent(_ method: String, params: String, sessionID: String?) {
+        // The WebKit bridge's worker sessions first (CRA_WEBKIT_BRIDGE, a spike): it keeps the events that are its own.
+        if WebKitBridge.shared.pipeEvent(method, params: params, sessionID: sessionID) { return }
         if method == "Target.targetDestroyed" {
             if let object = try? JSONSerialization.jsonObject(with: Data(params.utf8)) as? [String: Any],
                let id = object["targetId"] as? String {
