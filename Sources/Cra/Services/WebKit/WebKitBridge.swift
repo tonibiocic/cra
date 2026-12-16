@@ -74,6 +74,10 @@ final class WebKitBridge: NSObject, WKScriptMessageHandlerWithReply {
     /// Page messages that came before the first worker was attached.
     private var waitingForStart: [(Bool) -> Void] = []
     private var refusals: Set<String> = []
+    /// The popup that a button opens over a bridged page, by extension, until its page shows on the pipe.
+    private var expectedPopups: [String: (url: String, tab: Int, until: Date)] = [:]
+    /// The fake tab under each popup with the shim, by the popup's target.
+    private var popupTabs: [String: Int] = [:]
     private let trace = ProcessInfo.processInfo.environment["CRA_WEBKIT_BRIDGE_TRACE"] == "1"
     private var workers: WebKitBridgeWorkers { .shared }
 
@@ -113,7 +117,9 @@ final class WebKitBridge: NSObject, WKScriptMessageHandlerWithReply {
             CraLog.note("webkit bridge: on (\(switchValue)), no turned-on extension with content scripts to serve")
             return false
         }
-        workers.onBinding = { [weak self] id, payload in self?.fromWorker(id, payload) }
+        workers.onBinding = { [weak self] id, payload, popup in self?.fromWorker(id, payload, popup: popup) }
+        workers.onExtensionPage = { [weak self] id, targetId, url in self?.extensionPage(id, targetId: targetId, url: url) }
+        workers.onPopupGone = { [weak self] popup in self?.popupTabs[popup.targetId] = nil }
         workers.onAttached = { [weak self] id in self?.attached(id) }
         workers.onLost = { [weak self] id in self?.lost(id) }
         workers.onNotAttached = { [weak self] _ in self?.notAttached() }
@@ -222,6 +228,15 @@ final class WebKitBridge: NSObject, WKScriptMessageHandlerWithReply {
         for (_, p) in pending where p.tabId == tab { p.reply.resolve(.success(Self.reply(error: WebKitBridgeMessage.portClosedError))) }
         documents = documents.filter { $0.value.tabId != tab }
         documentOrder.removeAll { documents[$0] == nil }
+    }
+
+    /// An extension's popup page opens in a window of its own over `browser` (MainWindowController.perform). Over a
+    /// bridged page, the popup gets the shim when its page shows on the pipe, and its tabs and windows calls answer for
+    /// that page: tabs.query({active: true, currentWindow: true}) gives its fake tab (WebKitBridgeTabs.answer, `under`).
+    func popupOpening(url: String, over browser: CraBrowser?) {
+        guard let page = browser as? WebKitBrowser, let tab = pages[ObjectIdentifier(page)]?.tabId,
+              let ext = URL(string: url)?.host, served[ext] != nil else { return }
+        expectedPopups[ext] = (url, tab, Date().addingTimeInterval(10))
     }
 
     /// An event of the browser's DevTools pipe, before ExtensionActions sees it: true when it is the bridge's own.
@@ -347,9 +362,11 @@ final class WebKitBridge: NSObject, WKScriptMessageHandlerWithReply {
         waiting.forEach { $0(ok) }
     }
 
-    /// A call on the worker's shim whose answer nobody waits for.
-    private func shim(_ ext: String, _ function: String, _ args: [WebKitBridgeValue]) {
-        Task { _ = try? await workers.call(ext, function, args) }
+    /// A call on the worker's shim, or a popup's (`popup`), whose answer nobody waits for.
+    private func shim(_ ext: String, _ function: String, _ args: [WebKitBridgeValue], popup: WebKitBridgeWorkers.Popup? = nil) {
+        Task {
+            if let popup { _ = try? await workers.callPopup(popup.session, function, args) } else { _ = try? await workers.call(ext, function, args) }
+        }
     }
 
     // MARK: From the page
@@ -493,14 +510,47 @@ final class WebKitBridge: NSObject, WKScriptMessageHandlerWithReply {
         drop.forEach { documents[$0] = nil }
     }
 
+    // MARK: Popups
+
+    /// A page of a bridged extension shows on the pipe. When it is the popup that a button opened over a bridged page,
+    /// it gets the shim with the fake ids given out so far, and one reload (WebKitBridgeWorkers.attachPopup).
+    private func extensionPage(_ ext: String, targetId: String, url: String) {
+        guard let expected = expectedPopups[ext] else { return }
+        guard expected.until > Date() else { expectedPopups[ext] = nil; return }
+        guard ExtensionPopupPage.isPopup(address: url, extensionID: ext, popupPath: URL(string: expected.url)?.path ?? "") else { return }
+        expectedPopups[ext] = nil
+        // Known before the attach: the popup's first calls come during the reload.
+        popupTabs[targetId] = expected.tab
+        let source = WebKitBridgeScript.popup(fakes: tabs.given.sorted())
+        Task {
+            guard await workers.attachPopup(id: ext, targetId: targetId, url: url, source: source) != nil else {
+                popupTabs[targetId] = nil
+                return
+            }
+            CraLog.note("webkit bridge: Default \(ext) popup attached over tab \(expected.tab)")
+        }
+    }
+
     // MARK: From the worker
 
-    private func fromWorker(_ ext: String, _ payload: String) {
+    /// A crossing from the worker's shim, or from a popup's (`popup`). A popup only asks: its calls on fake ids, and the
+    /// queries that Chromium answered first.
+    private func fromWorker(_ ext: String, _ payload: String, popup: WebKitBridgeWorkers.Popup? = nil) {
         let env: WebKitBridgeMessage.Envelope
         switch WebKitBridgeMessage.decode(payload, from: .worker) {
         case .success(let e): env = e
         case .failure(let refusal):
-            CraLog.note("webkit bridge: refused a message from the worker of \(ext): \(Self.describe(refusal))")
+            CraLog.note("webkit bridge: refused a message from the \(popup == nil ? "worker" : "popup") of \(ext): \(Self.describe(refusal))")
+            return
+        }
+        if let popup {
+            switch env.kind {
+            case .call: workerCall(ext, env, popup: popup)
+            case .connect:
+                CraLog.note("webkit bridge: unsupported tabs.connect \(ext) popup")
+                shim(ext, "function (e) { return this.portClose(e) }", [.object(["port": .string(env.port ?? "")])], popup: popup)
+            default: break
+            }
             return
         }
         switch env.kind {
@@ -533,52 +583,57 @@ final class WebKitBridge: NSObject, WKScriptMessageHandlerWithReply {
     }
 
     /// A call of the worker on a fake id, or one that Chromium answered first and the bridge completes.
-    private func workerCall(_ ext: String, _ env: WebKitBridgeMessage.Envelope) {
+    /// From a popup, the answer is for the page it opened over.
+    private func workerCall(_ ext: String, _ env: WebKitBridgeMessage.Envelope, popup: WebKitBridgeWorkers.Popup? = nil) {
         guard let id = env.id, let api = env.api else { return }
         refreshFront()
         let args = WebKitBridgeValue.parse(env.body)?.array ?? []
-        switch tabs.answer(api: api, tabId: env.tabId, args: args, chromium: WebKitBridgeValue.parse(env.chromium)) {
-        case .value(let v): settle(ext, id, value: v)
-        case .error(let e): settle(ext, id, error: e)
+        let under = popup.flatMap { popupTabs[$0.targetId] }
+        switch tabs.answer(api: api, tabId: env.tabId, args: args, chromium: WebKitBridgeValue.parse(env.chromium), under: under) {
+        case .value(let v): settle(ext, id, value: v, popup: popup)
+        case .error(let e): settle(ext, id, error: e, popup: popup)
         case .unsupported(let e):
-            CraLog.note("webkit bridge: unsupported \(api) \(ext)")
-            settle(ext, id, error: e)
+            CraLog.note("webkit bridge: unsupported \(api) \(ext)\(popup == nil ? "" : " popup")")
+            settle(ext, id, error: e, popup: popup)
         case .page:
-            guard let tab = env.tabId else { return settle(ext, id, error: "No tab with id: -1.") }
-            Task { await pageCall(ext, id: id, api: api, tab: tab, args: args) }
+            guard let tab = env.tabId else { return settle(ext, id, error: "No tab with id: -1.", popup: popup) }
+            Task { await pageCall(ext, id: id, api: api, tab: tab, args: args, popup: popup) }
         }
     }
 
-    /// The shim's pending call answers: a value (nil is undefined) or an error.
-    private func settle(_ ext: String, _ id: Int, value: WebKitBridgeValue? = nil, error: String? = nil) {
+    /// The shim's pending call answers, in the worker or in the popup that called: a value (nil is undefined) or an error.
+    private func settle(_ ext: String, _ id: Int, value: WebKitBridgeValue? = nil, error: String? = nil, popup: WebKitBridgeWorkers.Popup? = nil) {
         if let error {
-            shim(ext, "function (id, e) { return this.reject(id, e) }", [.init(id), .string(error)])
+            shim(ext, "function (id, e) { return this.reject(id, e) }", [.init(id), .string(error)], popup: popup)
         } else {
-            shim(ext, "function (id, b) { return this.resolve(id, b) }", [.init(id), value.map { .string($0.text) } ?? .null])
+            shim(ext, "function (id, b) { return this.resolve(id, b) }", [.init(id), value.map { .string($0.text) } ?? .null], popup: popup)
         }
     }
 
-    private func workerSender(_ ext: String) -> WebKitBridgeValue {
-        .object(["id": .string(ext), "origin": .string("chrome-extension://\(ext)"), "url": .string(served[ext]?.workerURL ?? "")])
+    /// The sender of a message from the worker, or from a popup, to a page.
+    private func workerSender(_ ext: String, popup: WebKitBridgeWorkers.Popup? = nil) -> WebKitBridgeValue {
+        .object(["id": .string(ext), "origin": .string("chrome-extension://\(ext)"), "url": .string(popup?.url ?? served[ext]?.workerURL ?? "")])
     }
 
     /// tabs.sendMessage, scripting.executeScript, insertCSS and removeCSS on a fake tab: the page answers.
-    private func pageCall(_ ext: String, id: Int, api: String, tab: Int, args: [WebKitBridgeValue]) async {
+    /// `popup`: the popup that called, which gets the answer.
+    private func pageCall(_ ext: String, id: Int, api: String, tab: Int, args: [WebKitBridgeValue], popup: WebKitBridgeWorkers.Popup? = nil) async {
         switch api {
         case "tabs.sendMessage":
             let options = args.count > 2 ? args[2] : .null
             let message = args.count > 1 ? args[1].text : nil
+            let sender = workerSender(ext, popup: popup).text
             var noReply = false
             for doc in targetDocuments(tab: tab, frameId: options["frameId"]?.int, documentId: options["documentId"]?.string) {
-                guard let r = await deliver(ext, to: doc, .init(kind: .deliver, id: id, body: message, sender: workerSender(ext).text)) else { continue }
-                if let error = r.error { return settle(ext, id, error: error) }
-                if let body = r.body { return settle(ext, id, value: WebKitBridgeValue.parse(body)) }
+                guard let r = await deliver(ext, to: doc, .init(kind: .deliver, id: id, body: message, sender: sender)) else { continue }
+                if let error = r.error { return settle(ext, id, error: error, popup: popup) }
+                if let body = r.body { return settle(ext, id, value: WebKitBridgeValue.parse(body), popup: popup) }
                 if r.none == "no reply" { noReply = true }
             }
             // Chrome: listeners that answered nothing give undefined; no listener is an error.
-            if noReply { settle(ext, id) } else { settle(ext, id, error: WebKitBridgeMessage.noReceiverError) }
+            if noReply { settle(ext, id, popup: popup) } else { settle(ext, id, error: WebKitBridgeMessage.noReceiverError, popup: popup) }
         case "scripting.executeScript":
-            await executeScript(ext, id: id, tab: tab, injection: args.first ?? .null)
+            await executeScript(ext, id: id, tab: tab, injection: args.first ?? .null, popup: popup)
         case "scripting.insertCSS", "scripting.removeCSS":
             let injection = args.first ?? .null
             let css = injection["css"]?.string ?? files(ext, injection["files"]).joined(separator: "\n")
@@ -588,13 +643,13 @@ final class WebKitBridge: NSObject, WKScriptMessageHandlerWithReply {
             for doc in scriptTargets(tab: tab, target: injection["target"] ?? .null) {
                 _ = await run(ext, in: doc, body: body, arguments: ["c": css], world: nil)
             }
-            settle(ext, id)
+            settle(ext, id, popup: popup)
         default:
-            settle(ext, id, error: "No tab with id: \(tab).")
+            settle(ext, id, error: "No tab with id: \(tab).", popup: popup)
         }
     }
 
-    private func executeScript(_ ext: String, id: Int, tab: Int, injection: WebKitBridgeValue) async {
+    private func executeScript(_ ext: String, id: Int, tab: Int, injection: WebKitBridgeValue, popup: WebKitBridgeWorkers.Popup? = nil) async {
         let world: WKContentWorld? = injection["world"]?.string?.uppercased() == "MAIN" ? .page : nil
         let body: String
         var arguments: [String: Any] = [:]
@@ -604,7 +659,7 @@ final class WebKitBridge: NSObject, WKScriptMessageHandlerWithReply {
             arguments["a"] = (injection["args"] ?? .array([])).text
         } else {
             let sources = files(ext, injection["files"])
-            guard !sources.isEmpty else { return settle(ext, id, error: "Cra: executeScript needs func or files") }
+            guard !sources.isEmpty else { return settle(ext, id, error: "Cra: executeScript needs func or files", popup: popup) }
             body = "return JSON.stringify((0, eval)(s) ?? null);"
             arguments["s"] = sources.joined(separator: "\n;\n")
         }
@@ -614,7 +669,7 @@ final class WebKitBridge: NSObject, WKScriptMessageHandlerWithReply {
             let frameId = tabs.frameId(tab: tab, documentId: doc) ?? 0
             results.append(.object(["documentId": .string(doc), "frameId": .init(frameId), "result": WebKitBridgeValue.parse(out) ?? .null]))
         }
-        settle(ext, id, value: .array(results))
+        settle(ext, id, value: .array(results), popup: popup)
     }
 
     /// The text of the extension's files that an injection names.

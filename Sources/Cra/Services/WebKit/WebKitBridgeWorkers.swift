@@ -4,7 +4,8 @@ import CraCEF
 /// The extension workers of the WebKit bridge (a spike, off unless CRA_WEBKIT_BRIDGE is set, WebKitBridge): for each
 /// bridged extension, one session on the browser's DevTools pipe to the service worker of its Chromium copy, with the
 /// binding `__craBridge` and the shim (WebKitBridgeScript.worker) in it. The session stays attached, which keeps the
-/// worker running.
+/// worker running. An extension's popup page that a button opens over a bridged page gets a session, the binding and
+/// the shim of its own too (attachPopup), for as long as it is open.
 ///
 /// A worker that stops while a session is attached keeps its target, and Chromium sends no Target event for it: no
 /// targetDestroyed, no detachedFromTarget, and no targetCreated when it starts again. A call on the old session then
@@ -43,11 +44,30 @@ final class WebKitBridgeWorkers {
         var lostContext: Bool { description.contains("Cannot find context") || description.contains("No session") || description.contains("not found") }
     }
 
+    /// An extension's popup page that opened over a bridged page, with a session, the binding and the shim of its own.
+    struct Popup: Equatable {
+        let id: String
+        let session: String
+        let targetId: String
+        let url: String
+    }
+
     private var workers: [String: Worker] = [:]
     private var idBySession: [String: String] = [:]
+    /// Popups by session.
+    private var popups: [String: Popup] = [:]
+    /// The objectId of `globalThis.__craShim` in each popup's document now, by session: looked up once per document.
+    private var popupShims: [String: String] = [:]
+    /// Popup targets with a session, or one on the way.
+    private var popupTargets: Set<String> = []
 
-    /// Each binding call from a worker: the extension id and the payload, one JSON text.
-    var onBinding: ((_ id: String, _ payload: String) -> Void)?
+    /// Each binding call from a worker, or from a popup (`popup`): the extension id and the payload, one JSON text.
+    var onBinding: ((_ id: String, _ payload: String, _ popup: Popup?) -> Void)?
+    /// A page of a bridged extension (a page or other target) that showed or changed its address: the bridge decides
+    /// whether it is the popup it waits for.
+    var onExtensionPage: ((_ id: String, _ targetId: String, _ url: String) -> Void)?
+    /// A popup's session is gone: the popup closed, or its shim did not go in.
+    var onPopupGone: ((Popup) -> Void)?
     /// A worker has the shim, after its first attach or after it was lost.
     var onAttached: ((_ id: String) -> Void)?
     /// A worker that was attached is gone: its shim, its ports and its pending replies with it.
@@ -228,34 +248,121 @@ final class WebKitBridgeWorkers {
                                                 sessionID: nil) { _, _ in }
     }
 
+    // MARK: Popups
+
+    /// Puts the shim into a popup page of extension `id`: a session, the binding, `source` (WebKitBridgeScript.popup) for
+    /// each new document, and one reload, so that the popup's own code runs after the shim. Each step has the 5 s
+    /// deadline, and a popup that closes on the way ends it. Nil when the shim did not go in.
+    func attachPopup(id: String, targetId: String, url: String, source: String) async -> Popup? {
+        guard popupTargets.insert(targetId).inserted else { return nil }
+        var session: String?
+        do {
+            let attached = try await send("Target.attachToTarget", .object(["targetId": .string(targetId), "flatten": .bool(true)]))
+            guard let s = attached["sessionId"]?.string else { throw PipeError("no session") }
+            session = s
+            let popup = Popup(id: id, session: s, targetId: targetId, url: url)
+            popups[s] = popup
+            _ = try await send("Runtime.enable", session: s)
+            _ = try await send("Page.enable", session: s)
+            _ = try await send("Runtime.addBinding", .object(["name": .string(Self.binding)]), session: s)
+            _ = try await send("Page.addScriptToEvaluateOnNewDocument", .object(["source": .string(source)]), session: s)
+            _ = try await send("Page.reload", session: s)
+            // The new document has the shim from its start (measured on headless Chrome 159, a popup page as a tab).
+            for _ in 0..<50 {
+                if try await popupShim(s) != nil { return popup }
+                try await Task.sleep(nanoseconds: 100_000_000)
+            }
+            throw PipeError("the shim did not go in")
+        } catch {
+            CraLog.note("webkit bridge: Default \(id) popup failed: \(error)")
+            if let session { forgetPopup(session) } else { popupTargets.remove(targetId) }
+            return nil
+        }
+    }
+
+    /// The objectId of a popup's `__craShim` in its document now; nil before the shim is there.
+    private func popupShim(_ session: String) async throws -> String? {
+        guard popups[session] != nil else { throw PipeError("the popup is gone") }
+        if let shim = popupShims[session] { return shim }
+        let r = try await send("Runtime.evaluate", .object(["expression": .string("globalThis.__craShim")]), session: session)
+        guard let shim = r["result"]?["objectId"]?.string, popups[session] != nil else { return nil }
+        popupShims[session] = shim
+        return shim
+    }
+
+    /// Calls a function on a popup's `__craShim`, as `call` does on the worker's. A popup that has gone fails at once. A
+    /// call under way when the popup closes ends at the 5 s deadline: Chrome does not answer it (measured).
+    func callPopup(_ session: String, _ function: String, _ args: [WebKitBridgeValue] = []) async throws -> WebKitBridgeValue? {
+        for attempt in 0..<2 {
+            guard let shim = try await popupShim(session) else { throw PipeError("no shim in the popup") }
+            let params = WebKitBridgeValue.object([
+                "objectId": .string(shim), "functionDeclaration": .string(function),
+                "arguments": .array(args.map { .object(["value": $0]) }), "awaitPromise": .bool(true), "returnByValue": .bool(true),
+            ])
+            do {
+                let r = try await send("Runtime.callFunctionOn", params, session: session)
+                if r["exceptionDetails"] != nil { throw PipeError("the shim threw") }
+                return r["result"]?["value"]
+            } catch let e as PipeError where attempt == 0
+                        && (e.description.contains("Cannot find context") || e.description.contains("Could not find object")) {
+                // The popup has a new document since the lookup: look its shim up again.
+                popupShims[session] = nil
+            }
+        }
+        throw PipeError("no shim in the popup")
+    }
+
+    private func forgetPopup(_ session: String) {
+        popupShims[session] = nil
+        guard let popup = popups.removeValue(forKey: session) else { return }
+        popupTargets.remove(popup.targetId)
+        CraCEFRuntime.sendBrowserDevToolsMethod("Target.detachFromTarget", params: WebKitBridgeValue.object(["sessionId": .string(session)]).text,
+                                                sessionID: nil) { _, _ in }
+        onPopupGone?(popup)
+    }
+
     /// A pipe event, before ExtensionActions sees it. True when it belongs to a bridge session and goes no further.
     func handle(_ method: String, params: String, sessionID: String?) -> Bool {
         if let sessionID {
-            guard let id = idBySession[sessionID] else { return false }
+            let popup = popups[sessionID]
+            guard let id = popup?.id ?? idBySession[sessionID] else { return false }
             if method == "Runtime.bindingCalled", let p = WebKitBridgeValue.parse(params), p["name"]?.string == Self.binding,
                let payload = p["payload"]?.string {
-                onBinding?(id, payload)
+                onBinding?(id, payload, popup)
             }
             return true
         }
         guard !workers.isEmpty, method.hasPrefix("Target.") else { return false }
         switch method {
         case "Target.detachedFromTarget":
-            if let s = WebKitBridgeValue.parse(params)?["sessionId"]?.string, let id = idBySession[s] {
-                lost(id, session: s, why: "detached")
-                return true
+            if let s = WebKitBridgeValue.parse(params)?["sessionId"]?.string {
+                if popups[s] != nil {
+                    forgetPopup(s)
+                    return true
+                }
+                if let id = idBySession[s] {
+                    lost(id, session: s, why: "detached")
+                    return true
+                }
             }
         case "Target.targetDestroyed":
-            if let t = WebKitBridgeValue.parse(params)?["targetId"]?.string,
-               let match = workers.first(where: { $0.value.targetId == t && $0.value.state == .attached }), let s = match.value.session {
-                lost(match.key, session: s, why: "its target went away")
+            if let t = WebKitBridgeValue.parse(params)?["targetId"]?.string {
+                if let popup = popups.values.first(where: { $0.targetId == t }) { forgetPopup(popup.session) }
+                if let match = workers.first(where: { $0.value.targetId == t && $0.value.state == .attached }), let s = match.value.session {
+                    lost(match.key, session: s, why: "its target went away")
+                }
             }
-        case "Target.targetCreated":
-            // A first start that the bridge waited for: a worker that stopped with no session has a new target.
-            if let info = WebKitBridgeValue.parse(params)?["targetInfo"], info["type"]?.string == "service_worker",
-               let url = info["url"]?.string, let id = workers.keys.first(where: { url.hasPrefix("chrome-extension://\($0)/") }),
-               case .waiting = state(of: id) {
-                attach(id: id)
+        case "Target.targetCreated", "Target.targetInfoChanged":
+            guard let info = WebKitBridgeValue.parse(params)?["targetInfo"], let url = info["url"]?.string,
+                  let id = workers.keys.first(where: { url.hasPrefix("chrome-extension://\($0)/") }) else { break }
+            switch info["type"]?.string {
+            case "service_worker":
+                // A first start that the bridge waited for: a worker that stopped with no session has a new target.
+                if method == "Target.targetCreated", case .waiting = state(of: id) { attach(id: id) }
+            case "page", "other":
+                // A page of the extension, maybe the popup that a button opened over a bridged page.
+                if let t = info["targetId"]?.string, !popupTargets.contains(t) { onExtensionPage?(id, t, url) }
+            default: break
             }
         default: break
         }

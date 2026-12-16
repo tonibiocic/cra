@@ -268,6 +268,7 @@ extension MainWindowController {
         case .popupWindow(let url):
             guard let window else { return }
             CraLog.note("extension popup page in its own window")
+            WebKitBridge.shared.popupOpening(url: url, over: currentBrowser) // CRA_WEBKIT_BRIDGE: the popup acts on that page
             let fallback = NSPoint(x: window.frame.maxX - 16, y: window.frame.maxY - CraMetrics.toolbarHeight)
             // The extension's own origin and the profile it was opened from.
             ExtensionPageWindow.open(url: url, anchor: anchor ?? fallback, app: app, owner: window,
