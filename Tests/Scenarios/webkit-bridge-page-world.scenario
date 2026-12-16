@@ -1,0 +1,19 @@
+# The WebKit bridge's handler is the bridge world's alone (CRA_WEBKIT_BRIDGE, WebKitBridge): a site's own script, in the
+# page's world, finds no window.webkit.messageHandlers.craBridge, and neither does the fixture's MAIN-world script,
+# which runs there too. So a site cannot post to the extension's worker. ${WEBKIT} is the fixture server as localhost,
+# which this run opens in WebKit.
+budget rss=900 stalls50=40
+pace 0.5
+env CRA_WEBKIT_BRIDGE=all
+extension ${FIXTURES}/WebKitBridgeExtension
+seed settings.json {"hasSeenImportPrompt": true, "toolbarDefaultMigrated": true, "showToolbar": false}
+
+cra://debug?webKitBridge=1
+expect-log webkit bridge: Default [a-p]{32} attached
+cra://open?url=${WEBKIT}/page.html?n=wb-world
+expect-log opens a page for localhost
+expect-log loaded localhost \(HTTP 200\)
+expect-log GET /page\.html\?n=bridge-page-world-none-main-world
+cra://debug?pageJS=(()=>{const h=window.webkit?window.webkit.messageHandlers:null;fetch('/page.html?n=bridge-page-world-'+(h?(h.craBridge?'seen':'none'):'none')+'-site')})()
+expect-log GET /page\.html\?n=bridge-page-world-none-site
+reject-log bridge-page-world-seen

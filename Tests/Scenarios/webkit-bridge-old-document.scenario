@@ -1,0 +1,23 @@
+# A late answer of the WebKit bridge never reaches a document that replaced the one that asked (CRA_WEBKIT_BRIDGE,
+# WebKitBridge): every delivery names its document, and the bootstrap of another document drops it. On
+# page.html?n=wb-old, a subframe on 127.0.0.1 asks the fixture's worker for "late", which answers 3 s later with
+# tabs.sendMessage to the asking document, and the page moves that subframe to localhost before then. The main frame
+# asks too and keeps its document, so its answer arrives. ${WEBKIT} is the fixture server as localhost, which this run
+# opens in WebKit.
+budget rss=900 stalls50=40
+pace 0.5
+env CRA_WEBKIT_BRIDGE=all
+extension ${FIXTURES}/WebKitBridgeExtension
+seed settings.json {"hasSeenImportPrompt": true, "toolbarDefaultMigrated": true, "showToolbar": false}
+
+cra://debug?webKitBridge=1
+expect-log webkit bridge: Default [a-p]{32} attached
+cra://open?url=${WEBKIT}/page.html?n=wb-old
+expect-log opens a page for localhost
+expect-log loaded localhost \(HTTP 200\)
+expect-log GET /page\.html\?n=wb-late-sub
+expect-log GET /page\.html\?n=wb-moved
+expect-log webkit bridge: dropped a delivery for an old document
+expect-log GET /page\.html\?n=bridge-late-main-ok
+wait 2
+reject-log n=bridge-late-reply

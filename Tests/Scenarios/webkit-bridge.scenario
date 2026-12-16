@@ -1,0 +1,39 @@
+# The WebKit bridge, a spike (CRA_WEBKIT_BRIDGE, WebKitBridge): an extension's content scripts run on a WebKit page and
+# talk to the Chromium copy of the extension, whose worker sees the page as a fake tab, its id counted down from the
+# top of the 32-bit range (WebKitBridgeTabs). The fixture's content script on page.html?n=wb-main asks the worker for
+# that tab, echoes a port, writes and reads storage.local from both sides, has the worker send a message back with
+# tabs.sendMessage, adds a subframe on 127.0.0.1 and counts the frames with webNavigation.getAllFrames, gets a
+# Promise's answer and the first of two listeners' answers, and asks which tab events the worker heard. Each result is
+# a fetch of page.html?n=bridge-<what>. One message carries bridge-secret-7f3a, which no log may hold. A popup that the
+# page opens with window.open is a fake tab of its own. ${WEBKIT} is the fixture server as localhost, which this run
+# opens in WebKit; cfdcdhemkbdfjenokhedcbijbbcjbheg is the fixture's ID (its key).
+budget rss=900 stalls50=40
+pace 0.5
+env CRA_WEBKIT_BRIDGE=all
+extension ${FIXTURES}/WebKitBridgeExtension
+seed settings.json {"hasSeenImportPrompt": true, "toolbarDefaultMigrated": true, "showToolbar": false}
+
+cra://debug?webKitBridge=1
+expect-log webkit bridge: Default [a-p]{32} attached
+cra://open?url=${WEBKIT}/page.html?n=wb-main
+expect-log opens a page for localhost
+expect-log loaded localhost \(HTTP 200\)
+expect-log GET /page\.html\?n=bridge-reply-tab-2147483[0-9]{3}
+expect-log GET /page\.html\?n=bridge-port-echo
+expect-log GET /page\.html\?n=bridge-storage-ok
+expect-log GET /page\.html\?n=bridge-tabs-send-ok
+expect-log GET /page\.html\?n=bridge-frames-2
+expect-log GET /page\.html\?n=bridge-promise-ok
+expect-log GET /page\.html\?n=bridge-two-listeners-ok
+expect-log GET /page\.html\?n=bridge-events-ok
+cra://debug?webKitBridge=1
+expect-log webkit bridge: on \(all\) Default: cfdcdhemkbdfjenokhedcbijbbcjbheg attached
+
+# A popup from the page (window.open, run as a click, as app-link-blank-window does it) gets its own fake tab.
+cra://debug?cdp=Runtime.evaluate&params={"expression":"(window.open('/page.html?n=wb-popup'),'opened')","userGesture":true}
+expect-log GET /page\.html\?n=bridge-popup-other-tab
+reject-log n=bridge-popup-same-or-no-tab
+reject-log n=bridge-events-missing
+reject-log n=bridge-failed
+reject-log bridge-secret-7f3a
+reject-log webkit bridge: .*unsupported

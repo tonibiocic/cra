@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Cra WebKit Bridge Fixture",
+  "version": "1.0",
+  "description": "Made up for scripts/scenario.sh: its content scripts run on WebKit pages through the WebKit bridge (CRA_WEBKIT_BRIDGE) and talk to its Chromium worker, which answers with the fake tab it sees. Each result is a fetch of page.html?n=bridge-<what>, so the webkit-bridge scenarios read them in the server log.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArH+8Dxm/74XGRvR16krymZAHmH17l2CO0/ajqSTjLDh8wdcVBr8YFMbe3mw1SHZsHdPrT1vNFlsxjPN3dD0+TkCkiMohZ+RXTACWAca3aDOjyGByMzsMfP0lsOC7Jcw3YHg9jdqgtiMVgPkUXzg6GExhbs0hg+6iJsbcA9vXZW3aueR1s0xSkYe+vAswBA6Aty8Dtn5DxEr4tzB1dxvLE+iLawaetjgX9BEhudqEIVAE/mpJZLi9b1/o+kUtBjongS8OEe6cnFCu49u/bTJfMNkjBymcGDmizxUS4iFNVUX9dUYsWhynSniOzNWAW1RBG9171RxFl/GEBMBS0uN3UQIDAQAB",
+  "background": { "service_worker": "worker.js" },
+  "permissions": ["tabs", "scripting", "webNavigation", "storage"],
+  "host_permissions": ["http://localhost/*", "http://127.0.0.1/*"],
+  "action": { "default_popup": "popup.html", "default_title": "Cra WebKit Bridge Fixture" },
+  "content_scripts": [
+    { "matches": ["http://localhost/*", "http://127.0.0.1/*"], "js": ["content.js"], "run_at": "document_end", "all_frames": true },
+    { "matches": ["http://localhost/*", "http://127.0.0.1/*"], "js": ["main.js"], "run_at": "document_end", "all_frames": true, "world": "MAIN" }
+  ]
+}

@@ -1,0 +1,16 @@
+# The WebKit bridge with its switch unset (CRA_WEBKIT_BRIDGE, WebKitBridge): WebKit pages get no bridge handler, no
+# user script of the extension and no worker session, so the fixture's content script, which webkit-bridge sees run,
+# reports nothing here. ${WEBKIT} is the fixture server as localhost, which this run opens in WebKit.
+budget rss=900 stalls50=40
+pace 0.5
+extension ${FIXTURES}/WebKitBridgeExtension
+seed settings.json {"hasSeenImportPrompt": true, "toolbarDefaultMigrated": true, "showToolbar": false}
+
+cra://open?url=${WEBKIT}/page.html?n=wb-main
+expect-log opens a page for localhost
+expect-log loaded localhost \(HTTP 200\)
+wait 3
+cra://debug?webKitBridge=1
+expect-log webkit bridge: off
+reject-log n=bridge-
+reject-log webkit bridge: Default
