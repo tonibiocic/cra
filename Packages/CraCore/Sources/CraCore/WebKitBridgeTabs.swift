@@ -230,8 +230,17 @@ public struct WebKitBridgeTabs: Equatable, Sendable {
     }
 
     /// `args`: the call's arguments; `chromium`: Chromium's own answer, {value} or {error}, for the calls that Chromium
-    /// answers first (tabs.query, windows.getCurrent, windows.getLastFocused).
-    public func answer(api: String, tabId: Int?, args: [WebKitBridgeValue], chromium: WebKitBridgeValue? = nil) -> Answer {
+    /// answers first (tabs.query, windows.getCurrent, windows.getLastFocused). `under`: for a call from an extension's
+    /// popup, the fake tab of the page it opened over. A popup's window is the window of that page, so while the tab is
+    /// open the answer is as if it were the page in front, whatever page is in front now: `tabs.query({active: true,
+    /// currentWindow: true})` gives that tab, and `windows.getCurrent` the fake window.
+    public func answer(api: String, tabId: Int?, args: [WebKitBridgeValue], chromium: WebKitBridgeValue? = nil, under: Int? = nil) -> Answer {
+        if let under, pages[under] != nil, !(inFront && active == under) {
+            var popup = self
+            popup.active = under
+            popup.inFront = true
+            return popup.answer(api: api, tabId: tabId, args: args, chromium: chromium)
+        }
         let missing = "No tab with id: \(tabId ?? -1)."
         guard Self.answered.contains(api) else { return .unsupported(missing) }
         switch api {

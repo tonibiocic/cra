@@ -244,6 +244,15 @@ public enum WebKitBridgeScript {
     }
     """#
 
+    /// The shim for an extension's popup page that opened over a bridged page, for Page.addScriptToEvaluateOnNewDocument
+    /// after Runtime.addBinding("__craBridge"): `worker` in the popup's top frame, then the fake ids given out so far.
+    /// So the popup's own code, which asks for its active tab as it loads, already finds the wrappers and the fake ids.
+    /// `fakes` are the bridge's own numbers, never page data. The app then calls the popup's `__craShim` as the worker's.
+    public static func popup(fakes: [Int]) -> String {
+        let ids = "[" + fakes.map(String.init).joined(separator: ",") + "]"
+        return "if (globalThis.top === globalThis) {\n" + worker + ";\nif (globalThis.__craShim) globalThis.__craShim.addFakes(\(ids));\n}\n"
+    }
+
     /// The worker shim. Run once with Runtime.evaluate after Runtime.addBinding("__craBridge"); it answers
     /// `{installed, version, wrapped}`. The app then calls `globalThis.__craShim` with Runtime.callFunctionOn: `realIds()`,
     /// `addFakes(ids)`, `deliver({id, body, sender})`, `connect({port, name, sender})`, `portPost({port, body})`,

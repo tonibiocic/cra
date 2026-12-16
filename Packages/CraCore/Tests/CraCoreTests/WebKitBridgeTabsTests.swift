@@ -96,6 +96,42 @@ struct WebKitBridgeTabsTests {
         #expect(ask([:]) == [realTab, ids[0], ids[1]])
     }
 
+    /// A popup that opened over bridged page A gets A as its active tab and the fake window as its current window,
+    /// also when B is in front, or no bridged page is (its own window has the keys, or Cra is not the active app). Once
+    /// A is closed, the popup gets B1's answer.
+    @Test func aPopupGetsThePageItOpenedOver() throws {
+        var (tabs, ids) = try opened(["http://localhost/page.html?label=A", "http://localhost/page.html?label=B"])
+        let (a, b) = (ids[0], ids[1])
+        let chromium = WebKitBridgeValue.object(["value": .array([.object(["id": .init(realTab), "active": .bool(true)])])])
+        let chromiumWindow = WebKitBridgeValue.object(["value": .object(["id": .init(realWindow)])])
+        let active: [WebKitBridgeValue] = [.object(["active": .bool(true), "currentWindow": .bool(true)])]
+        let ask = { (tabs: WebKitBridgeTabs, under: Int?) -> [Int?] in
+            guard case .value(.array(let list)) = tabs.answer(api: "tabs.query", tabId: nil, args: active, chromium: chromium, under: under)
+            else { return [] }
+            return list.map { $0["id"]?.int }
+        }
+        tabs.front(b, now: 2000)
+        #expect(ask(tabs, a) == [a], "B in front")
+        #expect(ask(tabs, nil) == [b], "the same call from the worker: the page in front")
+        guard case .value(.array(let list)) = tabs.answer(api: "tabs.query", tabId: nil, args: active, chromium: chromium, under: a) else {
+            Issue.record("no answer"); return
+        }
+        #expect(list.first?["active"] == .bool(true) && list.first?["url"] == .string("http://localhost/page.html?label=A"))
+        tabs.front(nil, now: 3000)
+        #expect(ask(tabs, a) == [a], "a Chromium page in front")
+        #expect(ask(tabs, nil) == [realTab])
+        guard case .value(let window) = tabs.answer(api: "windows.getCurrent", tabId: nil, args: [], chromium: chromiumWindow, under: a) else {
+            Issue.record("no window"); return
+        }
+        #expect(window["id"] == .init(fakeWindow) && window["focused"] == .bool(true), "the fake window")
+        #expect(tabs.answer(api: "windows.getCurrent", tabId: nil, args: [], chromium: chromiumWindow) == .value(.object(["id": .init(realWindow)])))
+        tabs.appInactive()
+        #expect(ask(tabs, a) == [a], "Cra not the active app")
+        #expect(tabs.active == b && !tabs.inFront, "the popup's answer changes no state")
+        tabs.close(a)
+        #expect(ask(tabs, a) == [realTab], "the page under the popup is closed")
+    }
+
     /// The calls on a fake id that B1 answers, and the ones it refuses as Chrome does for a missing tab.
     @Test func answersForTheWorkersCalls() throws {
         var (tabs, ids) = try opened()

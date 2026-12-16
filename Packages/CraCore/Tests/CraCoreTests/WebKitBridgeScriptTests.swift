@@ -201,10 +201,64 @@ struct WebKitBridgeScriptTests {
             == #"[{"kind":"call","id":1,"api":"tabs.query","body":"[{\"active\":true,\"currentWindow\":true}]","chromium":"{\"value\":[{\"id\":1391656222}]}"}]"#)
     }
 
-    /// With CRA_BRIDGE_EXPORT=<folder>, writes the shim to <folder>/worker.js, for the probe that runs it in Chrome.
+    // MARK: - The popup
+
+    /// An extension popup page that opened over bridged page A, while B is in front: the shim and the fake ids go in
+    /// before the popup's own code, so its first tabs.query goes to the app, which answers A (WebKitBridgeTabs.answer,
+    /// `under`), and its tabs.sendMessage to A goes to the app too. Its iframes get no shim.
+    @Test func aPopupsFirstQueryAnswersThePageItOpenedOver() throws {
+        var tabs = WebKitBridgeTabs()
+        let real: Set<Int> = [1391656222, 1391656221]
+        let a = try tabs.open(url: "http://localhost/page.html?label=A", width: 1280, height: 800, realIds: real, now: 1)
+        let b = try tabs.open(url: "http://localhost/page.html?label=B", width: 1280, height: 800, realIds: real, now: 1)
+        tabs.front(b, now: 2)
+        let c = JSContext()!
+        c.evaluateScript("""
+        var top = this, posts = [], toOriginal = [];
+        var __craBridge = function (t) { posts.push(t); };
+        function ev() { var ls = []; return { addListener: function (f) { ls.push(f); }, hasListeners: function () { return ls.length > 0; },
+          dispatch: function () { return { results: [] }; } }; }
+        var chrome = {
+          runtime: { id: 'x', onMessage: ev(), onConnect: ev() },
+          tabs: { query: function () { return Promise.resolve([{ id: 1391656222, active: true }]); },
+                  sendMessage: function (id) { toOriginal.push(id); return Promise.resolve('original'); } },
+          windows: { getAll: function () { return Promise.resolve([{ id: 1391656221 }]); } },
+          storage: { local: {}, onChanged: ev() },
+        };
+        """)
+        c.evaluateScript(WebKitBridgeScript.popup(fakes: tabs.given.sorted()))
+        // The popup's own code, as the fixture's popup.js.
+        c.evaluateScript("""
+        var got;
+        chrome.tabs.query({ active: true, currentWindow: true }).then(function (r) { got = r; chrome.tabs.sendMessage(r[0].id, { kind: 'popup-active' }); });
+        """)
+        let posted = { (i: Int) in c.evaluateScript("posts[\(i)]").toString().flatMap { try? WebKitBridgeMessage.decode($0, from: .worker).get() } }
+        let query = try #require(posted(0))
+        #expect(query.kind == .call && query.api == "tabs.query" && query.tabId == nil)
+        let args = WebKitBridgeValue.parse(query.body)?.array ?? []
+        let answer = tabs.answer(api: "tabs.query", tabId: nil, args: args, chromium: WebKitBridgeValue.parse(query.chromium), under: a)
+        guard case .value(let list) = answer else { Issue.record("no answer: \(answer)"); return }
+        #expect(tabs.answer(api: "tabs.query", tabId: nil, args: args, chromium: WebKitBridgeValue.parse(query.chromium))
+            == .value(.array([tabs.tab(b)!])), "the worker's answer: the page in front")
+        _ = c.objectForKeyedSubscript("__craShim").invokeMethod("resolve", withArguments: [try #require(query.id), list.text])
+        #expect(c.evaluateScript("got.map(function (t) { return t.id; }).join()").toString() == "\(a)")
+        let send = try #require(posted(1))
+        #expect(send.kind == .call && send.api == "tabs.sendMessage" && send.tabId == a)
+        #expect(c.evaluateScript("toOriginal.length").toInt32() == 0)
+        // An iframe of the popup: no shim, so no second set of wrappers that the app could not answer.
+        let frame = JSContext()!
+        frame.evaluateScript("var top = {}; var __craBridge = function () {}; var chrome = { runtime: { onMessage: {} }, tabs: {} };")
+        frame.evaluateScript(WebKitBridgeScript.popup(fakes: [a]))
+        #expect(frame.evaluateScript("typeof __craShim").toString() == "undefined")
+    }
+
+    /// With CRA_BRIDGE_EXPORT=<folder>, writes the shim to <folder>/worker.js and the popup's to <folder>/popup.js (with
+    /// the fake window and the first fake tab), for the probe that runs them in Chrome.
     @Test func exportsTheShimWhenAsked() throws {
         guard let folder = ProcessInfo.processInfo.environment["CRA_BRIDGE_EXPORT"], !folder.isEmpty else { return }
         try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
         try (WebKitBridgeScript.worker + "\n").write(toFile: (folder as NSString).appendingPathComponent("worker.js"), atomically: true, encoding: .utf8)
+        try WebKitBridgeScript.popup(fakes: [2147483646, 2147483647])
+            .write(toFile: (folder as NSString).appendingPathComponent("popup.js"), atomically: true, encoding: .utf8)
     }
 }
